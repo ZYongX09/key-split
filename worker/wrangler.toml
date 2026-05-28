@@ -1,0 +1,15 @@
+name = "key-split-api"
+main = "src/index.ts"
+compatibility_date = "2024-01-01"
+
+[vars]
+ABDL_SPACE_OAUTH_CLIENT_ID = ""
+ABDL_SPACE_OAUTH_CLIENT_SECRET = ""
+ABDL_SPACE_API_BASE = "https://api.abdl-space.top"
+ENCRYPT_KEY = ""
+ADMIN_USER_IDS = ""
+
+[[d1_databases]]
+binding = "DB"
+database_name = "key-split"
+database_id = "placeholder"
