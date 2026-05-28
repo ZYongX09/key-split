@@ -33,21 +33,22 @@ export async function handleProxy(env: Env, request: Request): Promise<Response>
     });
   }
 
-  // 3. 选择渠道
+  // 3. 负载均衡选择渠道
   let channelIds: number[] = [];
   try { channelIds = JSON.parse(subKey.channel_ids || '[]'); } catch {}
 
   let channel: any;
   if (channelIds.length > 0) {
-    // 从指定渠道中选第一个可用的
     const placeholders = channelIds.map(() => '?').join(',');
     const { results } = await env.DB.prepare(
       `SELECT * FROM channels WHERE id IN (${placeholders}) AND enabled = 1`
     ).bind(...channelIds).all();
-    channel = results[0];
+    channel = pickChannel(results);
   } else {
-    // 选第一个可用渠道
-    channel = await env.DB.prepare('SELECT * FROM channels WHERE enabled = 1 ORDER BY id LIMIT 1').first();
+    const { results } = await env.DB.prepare(
+      'SELECT * FROM channels WHERE enabled = 1'
+    ).all();
+    channel = pickChannel(results);
   }
 
   if (!channel) {
@@ -57,35 +58,50 @@ export async function handleProxy(env: Env, request: Request): Promise<Response>
   }
 
   // 4. 解密真实 Key 并转发
-  const realKey = await decrypt(channel.api_key_enc, env.ENCRYPT_KEY);
-  const upstreamUrl = `${channel.base_url}${path}`;
-
-  const headers = new Headers();
-  headers.set('Authorization', `Bearer ${realKey}`);
-  headers.set('Content-Type', request.headers.get('Content-Type') || 'application/json');
-  // 透传其他头
-  for (const [key, value] of request.headers) {
-    if (!['authorization', 'content-type', 'host'].includes(key.toLowerCase())) {
-      headers.set(key, value);
-    }
-  }
-
   const bodyText = await request.text();
   let body: any;
   try { body = JSON.parse(bodyText); } catch { body = null; }
 
   const isStream = body?.stream === true;
 
-  const upstreamResp = await fetch(upstreamUrl, {
-    method: request.method,
-    headers,
-    body: bodyText,
-  });
+  // 4.5 失败重试：如果渠道返回 5xx，尝试下一个
+  const allChannels = channelIds.length > 0
+    ? (await env.DB.prepare(`SELECT * FROM channels WHERE id IN (${channelIds.map(()=>'?').join(',')}) AND enabled = 1`).bind(...channelIds).all()).results
+    : (await env.DB.prepare('SELECT * FROM channels WHERE enabled = 1').all()).results;
+
+  const tried = new Set<number>();
+  let upstreamResp: Response | null = null;
+  let usedChannel = channel;
+
+  for (let attempt = 0; attempt < Math.min(allChannels.length, 3); attempt++) {
+    const ch = attempt === 0 ? channel : pickChannel((allChannels as any[]).filter(c => !tried.has(c.id)));
+    if (!ch) break;
+    tried.add(ch.id);
+
+    const realKey = await decrypt(ch.api_key_enc, env.ENCRYPT_KEY);
+    const upstreamUrl = `${ch.base_url}${path}`;
+    const h = new Headers();
+    h.set('Authorization', `Bearer ${realKey}`);
+    h.set('Content-Type', request.headers.get('Content-Type') || 'application/json');
+    for (const [key, value] of request.headers) {
+      if (!['authorization', 'content-type', 'host'].includes(key.toLowerCase())) h.set(key, value);
+    }
+
+    upstreamResp = await fetch(upstreamUrl, { method: request.method, headers: h, body: bodyText });
+    if (upstreamResp.status < 500) { usedChannel = ch; break; }
+    // 5xx 重试下一个
+  }
+
+  if (!upstreamResp) {
+    return new Response(JSON.stringify({ error: 'All channels failed' }), {
+      status: 502, headers: { 'Content-Type': 'application/json' },
+    });
+  }
 
   // 5. 处理响应
   if (isStream) {
     // 流式模式：透传并从最后的 chunk 提取 usage
-    return handleStreamResponse(env, upstreamResp, subKey.id, channel.id, body?.model || '', startTime);
+    return handleStreamResponse(env, upstreamResp, subKey.id, usedChannel.id, body?.model || '', startTime);
   }
 
   // 非流式：直接提取 usage
@@ -100,7 +116,7 @@ export async function handleProxy(env: Env, request: Request): Promise<Response>
 
   // 记录用量
   if (usage) {
-    await recordUsage(env, subKey.id, channel.id, model, usage, upstreamResp.status, Date.now() - startTime);
+    await recordUsage(env, subKey.id, usedChannel.id, model, usage, upstreamResp.status, Date.now() - startTime);
   }
 
   return new Response(respText, {
@@ -168,4 +184,15 @@ async function recordUsage(
   await env.DB.prepare(
     'UPDATE sub_keys SET used_tokens = used_tokens + ?, last_used_at = unixepoch() WHERE id = ?'
   ).bind(total, subKeyId).run();
+}
+
+/**
+ * 负载均衡：从可用渠道中随机选择
+ * 未来可扩展为加权轮询（基于响应延迟/成功率）
+ */
+function pickChannel(channels: any[]): any | null {
+  if (channels.length === 0) return null;
+  if (channels.length === 1) return channels[0];
+  const idx = Math.floor(Math.random() * channels.length);
+  return channels[idx];
 }
