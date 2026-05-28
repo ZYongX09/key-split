@@ -2,12 +2,12 @@ name = "key-split-api"
 main = "src/index.ts"
 compatibility_date = "2024-01-01"
 
+# 环境变量在 CF Dashboard 设置，不要写在这里
+# Secrets 用 wrangler secret put 或 Dashboard 设置
+
 [vars]
-ABDL_SPACE_OAUTH_CLIENT_ID = ""
-ABDL_SPACE_OAUTH_CLIENT_SECRET = ""
 ABDL_SPACE_API_BASE = "https://api.abdl-space.top"
-ENCRYPT_KEY = ""
-ADMIN_USER_IDS = ""
+FRONTEND_URL = ""
 
 [[d1_databases]]
 binding = "DB"

@@ -1,85 +1,116 @@
 # Key Split
 
-API Key 代理与 Token 用量统计系统。通过 Cloudflare Pages + Worker + D1 一键部署。
+API Key 代理与 Token 用量统计系统。
 
 ## 功能
 
 - 🔑 生成多个子 API Key，分享给他人使用而不暴露真实 Key
 - 📊 按子 Key / 模型 / 时间维度统计 Token 用量
 - 🔗 支持多渠道（多个上游 API 服务商）
+- ⚖️ 负载均衡 + 失败自动重试
 - 🔒 真实 Key AES-GCM 加密存储
-- 🚀 Cloudflare 全家桶，免费部署
+- 🚀 Cloudflare 全家桶，GitHub 推送自动部署
+
+## 项目结构
+
+```
+key-split/
+├── .github/workflows/deploy.yml   # GitHub Actions 自动部署
+├── worker/                         # CF Worker 后端
+│   ├── src/
+│   │   ├── index.ts               # 路由 + OAuth 回调
+│   │   ├── proxy.ts               # API 代理 + 负载均衡
+│   │   ├── api.ts                 # CRUD API
+│   │   ├── auth.ts                # ABDL Space OAuth
+│   │   ├── crypto.ts              # AES-GCM 加密
+│   │   └── types.ts
+│   ├── schema.sql                 # D1 数据库表
+│   ├── wrangler.toml
+│   └── package.json
+├── frontend/                       # CF Pages 前端
+│   ├── src/
+│   │   ├── App.jsx                # 路由 + OAuth 登录
+│   │   ├── pages/                 # 仪表盘/Key管理/渠道/日志
+│   │   └── lib/api.js
+│   ├── .env                       # 环境变量（不提交）
+│   ├── vite.config.js
+│   └── package.json
+└── README.md
+```
 
 ## 部署
 
-### 1. 创建 D1 数据库
+### 1. Fork 本仓库
+
+### 2. 配置 GitHub Secrets
+
+在仓库 Settings → Secrets and variables → Actions 中添加：
+
+| Secret | 值 |
+|--------|-----|
+| `CF_API_TOKEN` | Cloudflare API Token（Workers + Pages 权限） |
+| `CF_ACCOUNT_ID` | Cloudflare Account ID |
+
+### 3. 创建 D1 数据库
+
+在 CF Dashboard → D1 创建 `key-split` 数据库，执行 `worker/schema.sql`。
+
+### 4. 配置 Worker 环境变量
+
+在 CF Dashboard → Workers → key-split-api → Settings → Variables and Secrets：
+
+**Variables：**
+| 名称 | 值 |
+|------|-----|
+| `ABDL_SPACE_API_BASE` | `https://api.abdl-space.top` |
+| `ADMIN_USER_IDS` | 你的 ABDL Space 用户 ID |
+| `FRONTEND_URL` | `https://key.api.abdl-space.top` |
+
+**Secrets：**
+| 名称 | 值 |
+|------|-----|
+| `ABDL_SPACE_OAUTH_CLIENT_ID` | OAuth 应用 Client ID |
+| `ABDL_SPACE_OAUTH_CLIENT_SECRET` | OAuth 应用 Client Secret |
+| `ENCRYPT_KEY` | 随机加密密钥 |
+
+### 5. 绑定 D1 数据库
+
+Worker → Settings → Bindings → Add → D1 Database → 选 `key-split`
+
+### 6. 配置前端环境变量
+
+在 CF Dashboard → Pages → key-split-admin → Settings → Environment variables：
+
+| 名称 | 值 |
+|------|-----|
+| `VITE_API_BASE` | `https://api.abdl-space.top`（或留空同域） |
+| `VITE_OAUTH_CLIENT_ID` | OAuth 应用 Client ID |
+
+### 7. 推送代码
 
 ```bash
-cd worker
-wrangler d1 create key-split
-# 将输出的 database_id 填入 wrangler.toml
-wrangler d1 execute key-split --file=./schema.sql
+git push origin main
 ```
 
-### 2. 配置环境变量
+GitHub Actions 自动部署 Worker + Pages。
 
-编辑 `worker/wrangler.toml`：
+### 8. 绑定域名
 
-```toml
-[vars]
-ABDL_SPACE_OAUTH_CLIENT_ID = "你的 OAuth Client ID"
-ABDL_SPACE_OAUTH_CLIENT_SECRET = "你的 OAuth Client Secret"
-ABDL_SPACE_API_BASE = "https://api.abdl-space.top"
-ENCRYPT_KEY = "一个随机密钥用于加密 API Key"
-ADMIN_USER_IDS = "你的 ABDL Space 用户 ID"
-FRONTEND_URL = "https://your-pages-domain.pages.dev"
-```
-
-### 3. 部署 Worker
-
-```bash
-cd worker
-npm install
-npm run deploy
-```
-
-### 4. 部署前端
-
-```bash
-cd frontend
-npm install
-# 创建 .env 文件
-echo "VITE_API_BASE=https://your-worker.workers.dev" > .env
-echo "VITE_OAUTH_CLIENT_ID=你的OAuth Client ID" >> .env
-npm run build
-# 将 dist 目录部署到 Cloudflare Pages
-```
+- Worker：Settings → Triggers → Routes → `api.abdl-space.top/v1/*`
+- Pages：Custom domains → `key.api.abdl-space.top`
 
 ## 使用
-
-1. 访问前端页面，通过 ABDL Space OAuth 登录
-2. 在「渠道管理」中添加上游 API（如 OpenAI、DeepSeek）
-3. 在「子 Key 管理」中创建子 Key
-4. 使用子 Key 调用 API：
 
 ```python
 import openai
 
 client = openai.OpenAI(
-    api_key="sk-你的子Key",
-    base_url="https://your-worker.workers.dev/v1"
+    api_key=***
+    base_url="https://api.abdl-space.top/v1"
 )
 
-response = client.chat.completions.create(
-    model="gpt-4",
+resp = client.chat.completions.create(
+    model="deepseek-chat",
     messages=[{"role": "user", "content": "Hello!"}]
 )
 ```
-
-## 技术栈
-
-- **前端**: React 18 + Vite + React Router
-- **后端**: Cloudflare Worker (TypeScript)
-- **数据库**: Cloudflare D1 (SQLite)
-- **认证**: ABDL Space OAuth 2.0
-- **加密**: AES-GCM (Web Crypto API)
